@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Qual música?</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #111; color: #eee; margin: 0; padding: 16px; }
+  h1 { font-size: 18px; margin: 0 0 12px; color: #aaa; }
+  button { font-size: 18px; padding: 10px 18px; border: 0; border-radius: 8px; cursor: pointer; }
+  #mic { background: #2e7d32; color: #fff; }
+  #mic.on { background: #c62828; }
+  #result { margin: 16px 0; padding: 16px; background: #1e1e1e; border-radius: 10px; min-height: 120px; }
+  #song { font-size: 40px; font-weight: 700; color: #ffd54f; }
+  #line { font-size: 22px; margin-top: 8px; }
+  #next { font-size: 18px; margin-top: 4px; color: #999; }
+  #heard { font-size: 14px; color: #777; margin-top: 10px; font-style: italic; }
+  #ranking { font-size: 14px; color: #aaa; margin-top: 8px; }
+  input, textarea { width: 100%; box-sizing: border-box; background: #1e1e1e; color: #eee; border: 1px solid #333; border-radius: 8px; padding: 8px; font-size: 16px; }
+  textarea { height: 45vh; font-family: inherit; }
+  details { margin-top: 16px; }
+  summary { cursor: pointer; color: #aaa; }
+  .hint { color: #888; font-size: 13px; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px; margin-top: 6px; background: #1e1e1e; border-radius: 8px; font-size: 16px; }
+  .row button { font-size: 15px; padding: 8px 12px; background: #333; color: #eee; }
+  #saved .row { border-left: 4px solid #ffd54f; }
+</style>
+</head>
+<body>
+<h1>Qual música? — busca só nas músicas do culto</h1>
+
+<button id="mic">🎤 Ouvir</button>
+<button id="clear" style="background:#555;color:#fff">🧹 Limpar</button>
+<span id="status" class="hint" style="margin-left:8px">parado</span>
+<input id="typed" placeholder="…ou digite umas palavras que você ouviu" style="margin-top:10px">
+
+<div id="result">
+  <div id="song">—</div>
+  <div id="line"></div>
+  <div id="next"></div>
+  <div id="ranking"></div>
+  <div id="heard"></div>
+</div>
+
+<details id="cfg">
+  <summary>Músicas do culto (adicionar / remover)</summary>
+  <div style="display:flex;gap:8px;margin-top:10px">
+    <input id="q" placeholder="Nome da música (ou parte do nome)">
+    <button id="go">Buscar</button>
+  </div>
+  <div id="found"></div>
+  <div id="saved"></div>
+  <details>
+    <summary class="hint">Editar letras à mão</summary>
+    <p class="hint">Cada música começa com uma linha <b># Título</b>, seguida da letra. Fica salvo neste aparelho.</p>
+    <textarea id="lyrics"></textarea>
+  </details>
+</details>
+
+<script>
+const $ = id => document.getElementById(id);
+const norm = s => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9\s]/g, ' ');
+const words = s => norm(s).split(/\s+/).filter(Boolean);
+const bigrams = w => w.slice(1).map((x, i) => w[i] + ' ' + x);
+
+// Each "chunk" = a line + the next one, so a phrase that crosses a line break still matches.
+function parse(text) {
+  const chunks = [];
+  let title = null, lines = [];
+  const flush = () => lines.forEach((l, i) => {
+    const w = words(l + ' ' + (lines[i + 1] || ''));
+    chunks.push({ title, line: l, next: lines[i + 1] || '', uni: new Set(w), bi: new Set(bigrams(w)) });
+  });
+  for (const raw of text.split('\n')) {
+    const l = raw.trim();
+    if (l.startsWith('#')) { flush(); title = l.replace(/^#+/, '').trim(); lines = []; }
+    else if (l && title) lines.push(l);
+  }
+  flush();
+  return chunks;
+}
+
+// Bigram hits dominate (they ignore common words like "de", "que"); unigram hits break ties.
+function match(chunks, heard) {
+  const w = words(heard).slice(-14);
+  if (w.length < 2) return null;
+  const bi = bigrams(w);
+  const best = {};
+  let top = null;
+  for (const c of chunks) {
+    const score = bi.filter(b => c.bi.has(b)).length * 3 + w.filter(x => c.uni.has(x)).length;
+    if (!best[c.title] || score > best[c.title]) best[c.title] = score;
+    if (!top || score >= top.score) top = { ...c, score }; // tie → later line, closer to what was just sung
+  }
+  if (!top || top.score < 4) return null;
+  const ranking = Object.entries(best).sort((a, b) => b[1] - a[1]);
+  return { ...top, ranking };
+}
+
+let chunks = [];
+const ta = $('lyrics');
+ta.value = localStorage.getItem('lyrics') || '';
+const blocks = () => ta.value.split(/^(?=#)/m).filter(b => b.trim().startsWith('#'));
+function row(label, btnText, onClick) {
+  const d = document.createElement('div'), s = document.createElement('span'), b = document.createElement('button');
+  d.className = 'row'; s.textContent = label; b.textContent = btnText; b.onclick = onClick;
+  d.append(s, b);
+  return d;
+}
+function renderSaved() {
+  $('saved').replaceChildren(...blocks().map((b, i) => row(b.split('\n')[0].replace(/^#+/, '').trim(), '✕ Remover', () => {
+    ta.value = blocks().filter((_, j) => j !== i).join('').trim();
+    reload();
+  })));
+}
+const reload = () => { chunks = parse(ta.value); localStorage.setItem('lyrics', ta.value); renderSaved(); };
+ta.addEventListener('input', reload);
+reload();
+
+// Lyrics come from LRCLIB (free, no key, allows browser requests). It has no genre and caps at 20 results,
+// so also search "<name> gospel"/"louvor" and keep only Portuguese lyrics that talk about God.
+// shortcut: word-list heuristic, a gospel song with few of these words gets hidden; edit by hand then.
+const wordRe = list => new RegExp(`(?<!\\p{L})(${list})(?!\\p{L})`, 'giu');
+const PT = wordRe('não|você|meu|minha|pra|teu|tua|está|coração|então|é');
+const GOSPEL = wordRe('deus|senhor|jesus|espírito|santo|glória|aleluia|cristo|pai|adorar|adoração|louvor|cruz|graça|rei|altar|unção|cordeiro');
+const count = (s, re) => (s.match(re) || []).length;
+async function search() {
+  const q = $('q').value.trim();
+  if (!q) return;
+  $('found').textContent = 'Buscando…';
+  try {
+    const res = await Promise.all([q, q + ' gospel', q + ' louvor'].map(x =>
+      fetch('https://lrclib.net/api/search?q=' + encodeURIComponent(x)).then(r => r.ok ? r.json() : []).catch(() => null)));
+    if (res.every(r => r === null)) throw new Error('offline');
+    const seen = new Set();
+    const list = res.flat().filter(x => {
+      if (!x || !x.plainLyrics || count(x.plainLyrics, PT) < 3 || count(x.plainLyrics, GOSPEL) < 2) return false;
+      const k = norm(x.trackName + '|' + x.artistName);
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    }).slice(0, 8);
+    if (!list.length) return $('found').textContent = 'Nada encontrado. Tente o nome do cantor junto, ou cole a letra em "Editar letras à mão".';
+    $('found').replaceChildren(...list.map(x => row(`${x.trackName} — ${x.artistName}`, '+ Adicionar', () => {
+      ta.value = (ta.value.trim() + `\n\n# ${x.trackName} — ${x.artistName}\n${x.plainLyrics}`).trim();
+      reload();
+      $('found').textContent = '';
+      $('q').value = '';
+    })));
+  } catch (e) {
+    $('found').textContent = 'Não consegui buscar (sem internet?). Tente de novo.';
+  }
+}
+$('go').onclick = search;
+$('q').addEventListener('keydown', e => e.key === 'Enter' && search());
+if (!chunks.length) $('cfg').open = true;
+
+function show(heard) {
+  $('heard').textContent = 'ouvido: ' + heard.split(/\s+/).slice(-14).join(' ');
+  const m = match(chunks, heard);
+  if (!m) return;
+  $('song').textContent = m.title;
+  $('line').textContent = m.line;
+  $('next').textContent = m.next ? '→ ' + m.next : '';
+  $('ranking').textContent = m.ranking.slice(0, 3).map(([t, s]) => `${t} (${s})`).join(' · ');
+}
+
+$('typed').addEventListener('input', e => show(e.target.value));
+
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec, listening = false, finalText = '';
+// Phones handle only one recognizer well: making a new one while the old still holds the mic hangs
+// until reload. So keep ONE recognizer for the page's life and just start/stop it.
+let running = false, gotStart = false, watchdog;
+const status = t => $('status').textContent = t;
+function setBtn() {
+  $('mic').classList.toggle('on', listening);
+  $('mic').textContent = listening ? '⏹ Parar' : '🎤 Ouvir';
+}
+function makeRec() {
+  const r = new SR();
+  r.lang = 'pt-BR';
+  r.continuous = true;
+  r.interimResults = true;
+  r.onstart = () => { if (rec !== r) return; running = true; gotStart = true; clearTimeout(watchdog); status('🔴 ouvindo…'); };
+  r.onresult = e => {
+    if (!listening || rec !== r) return; // words from a session already cleared
+    let interim = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      if (e.results[i].isFinal) finalText = (finalText + ' ' + e.results[i][0].transcript).split(/\s+/).slice(-30).join(' ');
+      else interim += ' ' + e.results[i][0].transcript;
+    }
+    show(finalText + ' ' + interim);
+  };
+  r.onerror = e => {
+    if (rec !== r) return;
+    if (e.error === 'not-allowed') { listening = false; setBtn(); alert('Permita o acesso ao microfone.'); }
+    else if (e.error !== 'aborted' && e.error !== 'no-speech') status('aviso: ' + e.error);
+  };
+  r.onend = () => {
+    if (rec !== r) return;
+    running = false;
+    if (listening) tryStart(); // phones stop after silences, and a start asked while stopping lands here
+    else status('parado');
+  };
+  return r;
+}
+function tryStart() {
+  try { rec.start(); } catch { /* still stopping: onend will start it */ }
+}
+function startListening() {
+  finalText = '';
+  listening = true;
+  gotStart = false;
+  setBtn();
+  status('ligando microfone…');
+  rec = rec || makeRec();
+  if (running) rec.abort(); else tryStart();
+  // Last resort: if the mic never comes on, drop this recognizer and make a fresh one.
+  clearTimeout(watchdog);
+  watchdog = setTimeout(() => {
+    if (!listening || gotStart) return;
+    status('reiniciando microfone…');
+    const old = rec; rec = makeRec(); running = false; try { old.abort(); } catch {}
+    tryStart();
+  }, 2500);
+}
+function stopListening() {
+  listening = false;
+  clearTimeout(watchdog);
+  setBtn();
+  if (rec && running) rec.abort(); else status('parado');
+}
+
+$('mic').onclick = () => {
+  if (!SR) return alert('Este navegador não tem reconhecimento de voz. Use o Chrome ou o Safari.');
+  listening ? stopListening() : startListening();
+};
+
+// Clear = reload. On some phones speech recognition shows "listening" but never returns words after its
+// first stop, until the page reloads. Songs live in localStorage, so reloading loses nothing.
+$('clear').onclick = () => {
+  stopListening();
+  location.reload();
+};
+
+// Self-check: open the file with #test and look at the console.
+if (location.hash === '#test') {
+  const c = parse('# Alpha\nque a tua graça me alcance\nsenhor eu quero te adorar\n# Beta\nquão grande és tu meu Deus\na tua graça é infinita');
+  console.assert(match(c, 'eu quero te adorar senhor').title === 'Alpha', 'Alpha');
+  console.assert(match(c, 'quao grande es tu').title === 'Beta', 'Beta');
+  console.assert(match(c, 'tua graca e infinita').line === 'a tua graça é infinita', 'line');
+  console.assert(match(c, 'bom dia') === null, 'no match');
+  console.log('self-test done');
+}
+</script>
+</body>
+</html>
