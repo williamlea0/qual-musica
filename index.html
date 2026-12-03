@@ -168,80 +168,57 @@ function show(heard) {
 $('typed').addEventListener('input', e => show(e.target.value));
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec, listening = false, finalText = '';
-// Phones handle only one recognizer well: making a new one while the old still holds the mic hangs
-// until reload. So keep ONE recognizer for the page's life and just start/stop it.
-let running = false, gotStart = false, watchdog;
+// iPhone Safari: once recognition is stopped it never returns words again until reload.
+// So the mic is turned on ONCE and never stopped; "Limpar" only forgets words, it never touches the mic.
+let rec = null, listening = false, finalText = '';
+let seen = {}, cut = {}; // per result index: words seen so far / words to skip (heard before "Limpar")
 const status = t => $('status').textContent = t;
-function setBtn() {
-  $('mic').classList.toggle('on', listening);
-  $('mic').textContent = listening ? '⏹ Parar' : '🎤 Ouvir';
-}
 function makeRec() {
   const r = new SR();
   r.lang = 'pt-BR';
   r.continuous = true;
   r.interimResults = true;
-  r.onstart = () => { if (rec !== r) return; running = true; gotStart = true; clearTimeout(watchdog); status('🔴 ouvindo…'); };
+  r.onstart = () => status('🔴 ouvindo… (pode deixar ligado)');
   r.onresult = e => {
-    if (!listening || rec !== r) return; // words from a session already cleared
     let interim = '';
     for (let i = e.resultIndex; i < e.results.length; i++) {
-      if (e.results[i].isFinal) finalText = (finalText + ' ' + e.results[i][0].transcript).split(/\s+/).slice(-30).join(' ');
-      else interim += ' ' + e.results[i][0].transcript;
+      const w = e.results[i][0].transcript.trim().split(/\s+/).filter(Boolean);
+      seen[i] = w.length;
+      const t = w.slice(cut[i] || 0).join(' ');
+      if (!t) continue;
+      if (e.results[i].isFinal) finalText = (finalText + ' ' + t).split(/\s+/).slice(-30).join(' ');
+      else interim += ' ' + t;
     }
     show(finalText + ' ' + interim);
   };
   r.onerror = e => {
-    if (rec !== r) return;
-    if (e.error === 'not-allowed') { listening = false; setBtn(); alert('Permita o acesso ao microfone.'); }
+    if (e.error === 'not-allowed') { listening = false; $('mic').disabled = false; alert('Permita o acesso ao microfone.'); }
     else if (e.error !== 'aborted' && e.error !== 'no-speech') status('aviso: ' + e.error);
   };
-  r.onend = () => {
-    if (rec !== r) return;
-    running = false;
-    if (listening) tryStart(); // phones stop after silences, and a start asked while stopping lands here
-    else status('parado');
-  };
+  // The browser itself may end the session after long silence; start again on the same recognizer.
+  r.onend = () => { seen = {}; cut = {}; if (listening) try { r.start(); } catch { status('microfone parou: toque em Ouvir'); listening = false; $('mic').disabled = false; } };
   return r;
-}
-function tryStart() {
-  try { rec.start(); } catch { /* still stopping: onend will start it */ }
-}
-function startListening() {
-  finalText = '';
-  listening = true;
-  gotStart = false;
-  setBtn();
-  status('ligando microfone…');
-  rec = rec || makeRec();
-  if (running) rec.abort(); else tryStart();
-  // Last resort: if the mic never comes on, drop this recognizer and make a fresh one.
-  clearTimeout(watchdog);
-  watchdog = setTimeout(() => {
-    if (!listening || gotStart) return;
-    status('reiniciando microfone…');
-    const old = rec; rec = makeRec(); running = false; try { old.abort(); } catch {}
-    tryStart();
-  }, 2500);
-}
-function stopListening() {
-  listening = false;
-  clearTimeout(watchdog);
-  setBtn();
-  if (rec && running) rec.abort(); else status('parado');
 }
 
 $('mic').onclick = () => {
-  if (!SR) return alert('Este navegador não tem reconhecimento de voz. Use o Chrome ou o Safari.');
-  listening ? stopListening() : startListening();
+  if (!SR) return alert('Este navegador não tem reconhecimento de voz. Use o Safari ou o Chrome.');
+  if (listening) return;
+  listening = true;
+  $('mic').disabled = true; // no "stop": stopping is what breaks it on iPhone
+  $('mic').classList.add('on');
+  $('mic').textContent = '🔴 Ouvindo';
+  status('ligando microfone…');
+  rec = rec || makeRec();
+  try { rec.start(); } catch {}
 };
 
-// Clear = reload. On some phones speech recognition shows "listening" but never returns words after its
-// first stop, until the page reloads. Songs live in localStorage, so reloading loses nothing.
+// Clear = forget what was heard and wipe the screen. The mic keeps listening for the next song.
 $('clear').onclick = () => {
-  stopListening();
-  location.reload();
+  finalText = '';
+  cut = { ...seen };
+  $('typed').value = '';
+  $('song').textContent = '—';
+  ['line', 'next', 'ranking', 'heard'].forEach(id => $(id).textContent = '');
 };
 
 // Self-check: open the file with #test and look at the console.
