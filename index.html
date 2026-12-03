@@ -168,58 +168,60 @@ function show(heard) {
 $('typed').addEventListener('input', e => show(e.target.value));
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-// iPhone Safari: once recognition is stopped it never returns words again until reload.
-// So the mic is turned on ONCE and never stopped; "Limpar" only forgets words, it never touches the mic.
-let rec = null, listening = false, finalText = '';
-let seen = {}, cut = {}; // per result index: words seen so far / words to skip (heard before "Limpar")
+// iPhone Safari: once recognition is really stopped it never returns words again until reload.
+// So "Pausar" is done here in the app: the recognizer keeps running underneath, the app just ignores it.
+let rec = null, started = false, paused = true, finalText = '';
+let seen = {}, cut = {}; // per result index: words seen so far / words to skip (heard before resuming)
 const status = t => $('status').textContent = t;
-function makeRec() {
-  const r = new SR();
-  r.lang = 'pt-BR';
-  r.continuous = true;
-  r.interimResults = true;
-  r.onstart = () => status('🔴 ouvindo… (pode deixar ligado)');
-  r.onresult = e => {
-    let interim = '';
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const w = e.results[i][0].transcript.trim().split(/\s+/).filter(Boolean);
-      seen[i] = w.length;
-      const t = w.slice(cut[i] || 0).join(' ');
-      if (!t) continue;
-      if (e.results[i].isFinal) finalText = (finalText + ' ' + t).split(/\s+/).slice(-30).join(' ');
-      else interim += ' ' + t;
-    }
-    show(finalText + ' ' + interim);
-  };
-  r.onerror = e => {
-    if (e.error === 'not-allowed') { listening = false; $('mic').disabled = false; alert('Permita o acesso ao microfone.'); }
-    else if (e.error !== 'aborted' && e.error !== 'no-speech') status('aviso: ' + e.error);
-  };
-  // The browser itself may end the session after long silence; start again on the same recognizer.
-  r.onend = () => { seen = {}; cut = {}; if (listening) try { r.start(); } catch { status('microfone parou: toque em Ouvir'); listening = false; $('mic').disabled = false; } };
-  return r;
-}
-
-$('mic').onclick = () => {
-  if (!SR) return alert('Este navegador não tem reconhecimento de voz. Use o Safari ou o Chrome.');
-  if (listening) return;
-  listening = true;
-  $('mic').disabled = true; // no "stop": stopping is what breaks it on iPhone
-  $('mic').classList.add('on');
-  $('mic').textContent = '🔴 Ouvindo';
-  status('ligando microfone…');
-  rec = rec || makeRec();
-  try { rec.start(); } catch {}
-};
-
-// Clear = forget what was heard and wipe the screen. The mic keeps listening for the next song.
-$('clear').onclick = () => {
+function clearScreen() {
   finalText = '';
   cut = { ...seen };
   $('typed').value = '';
   $('song').textContent = '—';
   ['line', 'next', 'ranking', 'heard'].forEach(id => $(id).textContent = '');
+}
+function setBtn() {
+  $('mic').classList.toggle('on', !paused);
+  $('mic').textContent = paused ? '🎤 Ouvir' : '⏸ Pausar';
+  status(paused ? 'pausado' : '🔴 ouvindo…');
+}
+function makeRec() {
+  const r = new SR();
+  r.lang = 'pt-BR';
+  r.continuous = true;
+  r.interimResults = true;
+  r.onresult = e => {
+    let interim = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const w = e.results[i][0].transcript.trim().split(/\s+/).filter(Boolean);
+      seen[i] = w.length;
+      if (paused) continue;
+      const t = w.slice(cut[i] || 0).join(' ');
+      if (!t) continue;
+      if (e.results[i].isFinal) finalText = (finalText + ' ' + t).split(/\s+/).slice(-30).join(' ');
+      else interim += ' ' + t;
+    }
+    if (!paused) show(finalText + ' ' + interim);
+  };
+  r.onerror = e => {
+    if (e.error === 'not-allowed') { started = false; paused = true; setBtn(); alert('Permita o acesso ao microfone.'); }
+    else if (e.error !== 'aborted' && e.error !== 'no-speech') status('aviso: ' + e.error);
+  };
+  // The browser itself may end the session after long silence; start again on the same recognizer.
+  r.onend = () => { seen = {}; cut = {}; if (started) try { r.start(); } catch { started = false; status('microfone parou: toque em Ouvir'); } };
+  return r;
+}
+
+$('mic').onclick = () => {
+  if (!SR) return alert('Este navegador não tem reconhecimento de voz. Use o Safari ou o Chrome.');
+  if (!paused) { paused = true; return setBtn(); } // Pausar: freeze the screen, ignore everything
+  clearScreen(); // Ouvir: fresh start for the next song
+  paused = false;
+  setBtn();
+  if (!started) { started = true; rec = rec || makeRec(); try { rec.start(); } catch {} }
 };
+
+$('clear').onclick = clearScreen;
 
 // Self-check: open the file with #test and look at the console.
 if (location.hash === '#test') {
