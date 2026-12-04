@@ -194,9 +194,14 @@ function makeRec() {
     let interim = '';
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const w = e.results[i][0].transcript.trim().split(/\s+/).filter(Boolean);
-      seen[i] = w.length;
+      seen[i] = w;
       if (paused) continue;
-      const t = w.slice(cut[i] || 0).join(' ');
+      // Skip the words heard before Ouvir only while Safari is still extending that same text;
+      // once it replaces this result with new speech (iPhone does this), skip nothing.
+      const c = cut[i] || [];
+      const same = c.length <= w.length && c.every((x, k) => x === w[k]);
+      if (!same) delete cut[i];
+      const t = w.slice(same ? c.length : 0).join(' ');
       if (!t) continue;
       if (e.results[i].isFinal) finalText = (finalText + ' ' + t).split(/\s+/).slice(-30).join(' ');
       else interim += ' ' + t;
